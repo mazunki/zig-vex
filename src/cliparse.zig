@@ -397,6 +397,9 @@ fn consumeFlags(gpa: std.mem.Allocator, parsed: *ParsedArgs, cmd: *const Command
             var k: usize = 1;
             while (k < tok.len) : (k += 1) {
                 const flag = findFlagShort(cmd, tok[k]) orelse {
+                    // -h and -V keep their meaning inside a bundle (-help, -vh)
+                    if (tok[k] == 'h') return .help;
+                    if (allow_version and tok[k] == 'V') return .version;
                     complain("unknown flag -{c} for '{s}'", .{ tok[k], cmd.name });
                     return error.UnknownFlag;
                 };
@@ -697,6 +700,13 @@ test "help on a subcommand: help word, --help=, unknown" {
     try runArgs(&.{"--help=go"});
     try testing.expectError(error.UnknownCommand, runArgs(&.{"--help=nope"}));
     try testing.expectError(error.UnknownCommand, runArgs(&.{ "help", "nope" }));
+}
+
+test "-h in a bundle is help" {
+    try runArgs(&.{ "go", "-help" });
+    try testing.expect(Seen.parsed == null);
+    try runArgs(&.{ "go", "-vh" });
+    try testing.expect(Seen.parsed == null);
 }
 
 test "flagBool" {
