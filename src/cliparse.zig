@@ -107,6 +107,8 @@ pub const Command = struct {
     subcommands: []const Command = &.{},
     // null for a command that only groups subcommands
     handler: ?HandlerFn = null,
+    // usage lines, each naming the flags it spells out (the arguments follow); none: one plain line
+    usages: []const []const []const u8 = &.{},
     // root only
     version: ?[]const u8 = null,
     // root only: a built-in `completions bash|zsh`, like --help
@@ -500,6 +502,17 @@ pub fn builtins(root: *const Command) []const *const Command {
 }
 
 // `[no-]name` when --no-name works, `name` otherwise
+// what stands for a flag's value in a usage line: its hint, else its name for paths and text
+pub fn placeholder(f: Flag, buf: []u8) []const u8 {
+    if (f.hint == null and (f.value == .path or f.value == .text)) return f.name;
+    return f.hintText(buf);
+}
+
+// a usage line's flags, checked against the command's own
+pub fn usageFlag(cmd: *const Command, name: []const u8) *const Flag {
+    return findFlag(cmd, name) orelse std.debug.panic("usage of '{s}' names no flag '{s}'", .{ cmd.name, name });
+}
+
 pub fn longForm(f: Flag, buf: []u8) []const u8 {
     if (!f.negatable()) return f.name;
     return std.fmt.bufPrint(buf, "[no-]{s}", .{f.name}) catch f.name;
@@ -537,18 +550,27 @@ fn printFlags(cmd: *const Command, version: bool) void {
 
 fn printHelp(path: []const *const Command) void {
     const cmd = path[path.len - 1];
-    std.debug.print("usage:", .{});
-    for (path) |c| std.debug.print(" {s}", .{c.name});
-    // the flags are listed below; spelling each one out here buries the arguments
-    if (cmd.flags.len > 0) std.debug.print(" [flags]", .{});
     const subs = cmd.subcommands.len > 0 or (path.len == 1 and builtins(cmd).len > 0);
-    if (subs) std.debug.print(" <command> [args]", .{});
-    if (cmd.positionals.len > 0) std.debug.print(" [--]", .{});
-    for (cmd.positionals) |p| {
-        const suffix = if (p.variadic) "..." else "";
-        if (p.required) std.debug.print(" <{s}{s}>", .{ p.name, suffix }) else std.debug.print(" [{s}{s}]", .{ p.name, suffix });
+    const lines: []const []const []const u8 = if (cmd.usages.len > 0) cmd.usages else &.{&.{}};
+    for (lines, 0..) |shown, n| {
+        std.debug.print("{s}", .{if (n == 0) "usage:" else "      "});
+        for (path) |c| std.debug.print(" {s}", .{c.name});
+        // the flags are listed below; spelling each one out here buries the arguments
+        if (cmd.flags.len > 0) std.debug.print(" [flags]", .{});
+        for (shown) |name| {
+            const f = usageFlag(cmd, name);
+            var buf: [256]u8 = undefined;
+            if (f.short) |s| std.debug.print(" -{c}", .{s}) else std.debug.print(" --{s}", .{f.name});
+            if (f.takesNext()) std.debug.print(" <{s}>", .{placeholder(f.*, &buf)});
+        }
+        if (subs) std.debug.print(" <command> [args]", .{});
+        if (cmd.positionals.len > 0) std.debug.print(" [--]", .{});
+        for (cmd.positionals) |p| {
+            const suffix = if (p.variadic) "..." else "";
+            if (p.required) std.debug.print(" <{s}{s}>", .{ p.name, suffix }) else std.debug.print(" [{s}{s}]", .{ p.name, suffix });
+        }
+        std.debug.print("\n", .{});
     }
-    std.debug.print("\n", .{});
     if (cmd.summary.len > 0) std.debug.print("\n{s}\n", .{cmd.summary});
     printFlags(cmd, path.len == 1 and cmd.version != null);
     if (subs) {

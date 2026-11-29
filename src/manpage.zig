@@ -36,8 +36,9 @@ fn flags(a: Allocator, out: *std.ArrayList(u8), cmd: *const Command) !void {
             if (std.mem.eql(u8, g.group, f.group)) break true;
         } else false;
         if (seen) continue;
-        try out.print(a, ".PP\n\\fI{s}\\fR\n", .{try roff(a, f.group)});
+        try out.print(a, ".PP\n\\fB{s}:\\fR\n.RS 4\n", .{try roff(a, f.group)});
         for (cmd.flags[i..]) |g| if (std.mem.eql(u8, g.group, f.group)) try flag(a, out, g);
+        try out.appendSlice(a, ".RE\n");
     }
 }
 
@@ -46,28 +47,55 @@ fn flag(a: Allocator, out: *std.ArrayList(u8), f: Flag) !void {
     try flagUsage(a, out, f);
     try out.appendSlice(a, "\n");
     try out.print(a, "{s}\n", .{try roff(a, f.summary)});
-    if (f.value == .choice) {
-        try out.appendSlice(a, "One of:");
-        for (f.value.choice, 0..) |c, i| try out.print(a, "{s} \\fB{s}\\fR", .{ if (i > 0) "," else "", try roff(a, c) });
-        try out.appendSlice(a, ".\n");
-    }
+}
+
+fn usages(cmd: *const Command) []const []const []const u8 {
+    return if (cmd.usages.len > 0) cmd.usages else &.{&.{}};
 }
 
 fn synopsis(a: Allocator, out: *std.ArrayList(u8), path: []const u8, cmd: *const Command, root: *const Command) !void {
-    try out.print(a, ".B {s}\n", .{try roff(a, path)});
-    if (cmd.flags.len > 0) try out.appendSlice(a, "[\\fIflags\\fR]\n");
-    if (cmd.subcommands.len > 0 or (cmd == root and cliparse.builtins(root).len > 0)) try out.appendSlice(a, "\\fIcommand\\fR [\\fIargs\\fR]\n");
+    for (usages(cmd), 0..) |shown, n| {
+        if (n > 0) try out.appendSlice(a, ".br\n");
+        try out.print(a, ".B {s}\n{s}\n", .{ try roff(a, path), try args(a, cmd, root, shown) });
+    }
+}
+
+// what follows a command's name, set in roman with italic names; `shown`: flags the usage spells out
+fn args(a: Allocator, cmd: *const Command, root: *const Command, shown: []const []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    if (cmd.flags.len > 0) try out.appendSlice(a, " \\fR[\\fIflags\\fR]");
+    for (shown) |name| {
+        const f = cliparse.usageFlag(cmd, name);
+        var buf: [256]u8 = undefined;
+        if (f.short) |s| try out.print(a, " \\fB\\-{c}\\fR", .{s}) else try out.print(a, " \\fB\\-\\-{s}\\fR", .{try roff(a, f.name)});
+        if (f.takesNext()) try out.print(a, " \\fI{s}\\fR", .{try roff(a, cliparse.placeholder(f.*, &buf))});
+    }
+    if (cmd.subcommands.len > 0 or (cmd == root and cliparse.builtins(root).len > 0)) try out.appendSlice(a, " \\fIcommand\\fR [\\fIargs\\fR]");
     for (cmd.positionals) |p| {
         const dots = if (p.variadic) "..." else "";
-        if (p.required) try out.print(a, "\\fI{s}\\fR{s}\n", .{ try roff(a, p.name), dots }) else try out.print(a, "[\\fI{s}\\fR{s}]\n", .{ try roff(a, p.name), dots });
+        if (p.required) try out.print(a, " \\fI{s}\\fR{s}", .{ try roff(a, p.name), dots }) else try out.print(a, " [\\fI{s}\\fR{s}]", .{ try roff(a, p.name), dots });
+    }
+    return std.mem.trimStart(u8, out.items, " ");
+}
+
+// a command's heading is its first usage, the others right below it
+fn heading(a: Allocator, out: *std.ArrayList(u8), path: []const u8, cmd: *const Command, root: *const Command) !void {
+    for (usages(cmd), 0..) |shown, n| {
+        const rest = try args(a, cmd, root, shown);
+        const sep = if (rest.len > 0) " " else "";
+        if (n == 0) {
+            try out.print(a, ".SS \"{s}{s}{s}\"\n", .{ try roff(a, path), sep, rest });
+        } else {
+            // in line with the heading, not the text below it
+            try out.print(a, ".br\n.ti -2\n\\fB{s}\\fR{s}{s}\n", .{ try roff(a, path), sep, rest });
+        }
     }
 }
 
 fn commands(a: Allocator, out: *std.ArrayList(u8), path: []const u8, cmd: *const Command, root: *const Command) !void {
     for (cmd.subcommands) |*sub| {
         const sub_path = try std.fmt.allocPrint(a, "{s} {s}", .{ path, sub.name });
-        try out.print(a, ".SS {s}\n", .{try roff(a, sub_path)});
-        try synopsis(a, out, sub_path, sub, root);
+        try heading(a, out, sub_path, sub, root);
         if (sub.summary.len > 0) try out.print(a, ".PP\n{s}\n", .{try roff(a, sub.summary)});
         try flags(a, out, sub);
         try commands(a, out, sub_path, sub, root);
@@ -95,8 +123,7 @@ pub fn generate(gpa: Allocator, root: *const Command) ![]u8 {
         try commands(a, &out, root.name, root, root);
         for (cliparse.builtins(root)) |b| {
             const b_path = try std.fmt.allocPrint(a, "{s} {s}", .{ root.name, b.name });
-            try out.print(a, ".SS {s}\n", .{try roff(a, b_path)});
-            try synopsis(a, &out, b_path, b, root);
+            try heading(a, &out, b_path, b, root);
             try out.print(a, ".PP\n{s}\n", .{try roff(a, b.summary)});
         }
     }
@@ -116,7 +143,7 @@ test "a page for the whole tree" {
         .subcommands = &.{
             .{ .name = "go", .summary = "go-ing", .flags = &.{
                 .{ .name = "color", .short = 'c', .summary = "when to colour", .value = .{ .choice = &.{ "auto", "never" } } },
-            }, .positionals = &.{.{ .name = "path" }}, .handler = noop },
+            }, .usages = &.{ &.{}, &.{"color"} }, .positionals = &.{.{ .name = "path" }}, .handler = noop },
             .{ .name = "config", .subcommands = &.{.{ .name = "get", .summary = "one key", .handler = noop }} },
         },
     };
@@ -125,11 +152,11 @@ test "a page for the whole tree" {
     for ([_][]const u8{
         ".TH APP 1 \"\" \"app 1.0\"",
         "app \\- does things",
-        ".SS app go\n.B app go\n[\\fIflags\\fR]\n\\fIpath\\fR\n.PP\ngo\\-ing",
+        ".SS \"app go \\fR[\\fIflags\\fR] \\fIpath\\fR\"",
         "\\fB\\-c\\fR, \\fB\\-\\-color\\fR \\fIauto|never\\fR",
-        "One of: \\fBauto\\fR, \\fBnever\\fR.",
-        ".SS app config get",
-        ".SS app manpage",
+        ".br\n.ti -2\n\\fBapp go\\fR \\fR[\\fIflags\\fR] \\fB\\-c\\fR \\fIauto|never\\fR \\fIpath\\fR",
+        ".SS \"app config get\"",
+        ".SS \"app manpage\"",
     }) |needle| {
         if (std.mem.indexOf(u8, page, needle) == null) {
             std.debug.print("missing: {s}\n", .{needle});
