@@ -221,7 +221,10 @@ pub fn run(gpa: std.mem.Allocator, root: *const Command, ctx: *anyopaque, args: 
     var i: usize = 0;
     while (true) {
         switch (try consumeFlags(gpa, &parsed, cmd, args, &i, cmd == root)) {
-            .help => return printHelp(parsed.path.items),
+            .help => {
+                try helpTopic(gpa, &parsed, args[i..]);
+                return printHelp(parsed.path.items);
+            },
             .version => {
                 std.debug.print("{s} {s}\n", .{ root.name, root.version orelse "unknown" });
                 return;
@@ -262,6 +265,33 @@ pub fn run(gpa: std.mem.Allocator, root: *const Command, ctx: *anyopaque, args: 
         return error.MissingCommand;
     };
     try handler(ctx, &parsed);
+}
+
+// `help a b` or `--help=a` (`--help='a b'` deeper): the commands named after it join the path
+fn helpTopic(gpa: std.mem.Allocator, parsed: *ParsedArgs, rest: []const []const u8) !void {
+    if (rest.len == 0) return;
+    const tok = rest[0];
+    var words: std.ArrayList([]const u8) = .empty;
+    defer words.deinit(gpa);
+    if (std.mem.startsWith(u8, tok, "--help=")) {
+        var it = std.mem.tokenizeScalar(u8, tok["--help=".len..], ' ');
+        while (it.next()) |w| try words.append(gpa, w);
+    } else if (std.mem.eql(u8, tok, "help")) {
+        for (rest[1..]) |w| {
+            if (std.mem.startsWith(u8, w, "-")) break;
+            try words.append(gpa, w);
+        }
+    }
+    for (words.items) |w| {
+        const cmd = parsed.path.items[parsed.path.items.len - 1];
+        const next = findSubcommand(cmd, w) orelse if (parsed.path.items.len == 1) for (builtins(cmd)) |b| {
+            if (std.mem.eql(u8, b.name, w)) break b;
+        } else null else null;
+        try parsed.path.append(gpa, next orelse {
+            complain("unknown command '{s}'", .{w});
+            return error.UnknownCommand;
+        });
+    }
 }
 
 fn checkPositionals(cmd: *const Command, n: usize) !void {
@@ -320,7 +350,8 @@ fn consumeFlags(gpa: std.mem.Allocator, parsed: *ParsedArgs, cmd: *const Command
             i.* += 1;
             return .done;
         }
-        if (isHelpToken(tok)) return .help;
+        // a bare `help` only where a command word could stand; elsewhere it's an argument
+        if (isHelpFlag(tok) or (cmd.subcommands.len > 0 and std.mem.eql(u8, tok, "help"))) return .help;
         if (allow_version and isVersionToken(tok)) return .version;
 
         if (std.mem.startsWith(u8, tok, "--")) {
@@ -422,7 +453,11 @@ fn complain(comptime fmt: []const u8, args: anytype) void {
 }
 
 fn isHelpToken(tok: []const u8) bool {
-    return std.mem.eql(u8, tok, "--help") or std.mem.eql(u8, tok, "-h") or std.mem.eql(u8, tok, "help");
+    return isHelpFlag(tok) or std.mem.eql(u8, tok, "help");
+}
+
+fn isHelpFlag(tok: []const u8) bool {
+    return std.mem.eql(u8, tok, "--help") or std.mem.eql(u8, tok, "-h") or std.mem.startsWith(u8, tok, "--help=");
 }
 
 fn isVersionToken(tok: []const u8) bool {
@@ -505,11 +540,10 @@ fn printHelp(path: []const *const Command) void {
     }
     std.debug.print("\n", .{});
     if (cmd.summary.len > 0) std.debug.print("\n{s}\n", .{cmd.summary});
-    if (path.len == 1 and cmd.version != null) std.debug.print("\n  -V, --version                 print the version\n", .{});
-    if (cmd.flags.len > 0) {
-        std.debug.print("\nflags:\n", .{});
-        printFlags(cmd);
-    }
+    std.debug.print("\nflags:\n", .{});
+    printFlags(cmd);
+    if (path.len == 1 and cmd.version != null) std.debug.print("  -V, --version                 print the version\n", .{});
+    std.debug.print("  -h, --help                    show this help\n", .{});
     if (subs) {
         std.debug.print("\ncommands:\n", .{});
         for (cmd.subcommands) |sub| std.debug.print("  {s: <12} {s}\n", .{ sub.name, sub.summary });
@@ -645,6 +679,20 @@ test "a hidden alias works, --no- too" {
     const p = Seen.parsed.?;
     try testing.expectEqualStrings("verbose", p.flags[0].name);
     try testing.expect(p.flags[1].off);
+}
+
+test "a bare help is an argument where no command word goes" {
+    try runArgs(&.{ "go", "help" });
+    const p = Seen.parsed.?;
+    try testing.expectEqualStrings("help", p.pos[0]);
+}
+
+test "help on a subcommand: help word, --help=, unknown" {
+    try runArgs(&.{ "help", "config", "get" });
+    try runArgs(&.{"--help=config get"});
+    try runArgs(&.{"--help=go"});
+    try testing.expectError(error.UnknownCommand, runArgs(&.{"--help=nope"}));
+    try testing.expectError(error.UnknownCommand, runArgs(&.{ "help", "nope" }));
 }
 
 test "flagBool" {
