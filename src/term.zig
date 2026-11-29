@@ -8,6 +8,7 @@ pub const When = enum { auto, always, never };
 
 pub const color_flag: cliparse.Flag = .{
     .name = "color",
+    .aliases = &.{"colour"},
     .value = cliparse.choicesOf(When),
     .summary = "colour the output (default auto)",
 };

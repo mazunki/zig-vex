@@ -30,9 +30,17 @@ pub const Flag = struct {
     // shown as <hint>; derived from `value` when null
     hint: ?[]const u8 = null,
     summary: []const u8 = "",
+    // other long names for it, "colour" for --colour
+    aliases: []const []const u8 = &.{},
 
     pub fn takesValue(f: Flag) bool {
         return f.value != .none;
+    }
+
+    pub fn named(f: Flag, name: []const u8) bool {
+        if (std.mem.eql(u8, f.name, name)) return true;
+        for (f.aliases) |al| if (std.mem.eql(u8, al, name)) return true;
+        return false;
     }
 
     pub fn hintText(f: Flag, buf: []u8) []const u8 {
@@ -409,7 +417,7 @@ pub fn findSubcommand(cmd: *const Command, name: []const u8) ?*const Command {
 
 fn findFlag(cmd: *const Command, name: []const u8) ?*const Flag {
     for (cmd.flags) |*f| {
-        if (std.mem.eql(u8, f.name, name)) return f;
+        if (f.named(name)) return f;
     }
     return null;
 }
@@ -447,6 +455,7 @@ fn printFlags(cmd: *const Command) void {
             std.debug.print("      --{s: <23} {s}\n", .{ name, f.summary });
         }
         if (f.value == .choice and f.hint == null) std.debug.print("        {s: <23} {s}\n", .{ "", f.hintText(&buf) });
+        for (f.aliases) |al| std.debug.print("        {s: <23} also --{s}\n", .{ "", al });
     }
 }
 
@@ -519,6 +528,7 @@ const test_root: Command = .{
                 .{ .name = "out", .short = 'o', .value = .path },
                 .{ .name = "color", .value = choicesOf(Color) },
                 .{ .name = "count", .short = 'n', .value = .int },
+                .{ .name = "paint", .aliases = &.{"colour"}, .value = choicesOf(Color) },
             },
             .positionals = &.{.{ .name = "thing", .required = false, .variadic = true }},
             .handler = Seen.handler,
@@ -588,6 +598,15 @@ test "--no- turns a switch off, the last word wins" {
     try testing.expect(!p.flags[1].off);
     try testing.expectError(error.UnknownFlag, runArgs(&.{ "go", "--no-color" }));
     try testing.expectError(error.UnexpectedFlagValue, runArgs(&.{ "go", "--no-verbose=1" }));
+}
+
+test "a flag by another name" {
+    try runArgs(&.{ "go", "--colour=auto", "--colour", "never" });
+    const p = Seen.parsed.?;
+    try testing.expectEqualStrings("paint", p.flags[0].name);
+    try testing.expectEqualStrings("auto", p.flags[0].value.?);
+    try testing.expectEqualStrings("never", p.flags[1].value.?);
+    try testing.expectError(error.InvalidFlagValue, runArgs(&.{ "go", "--colour=x" }));
 }
 
 test "flagBool" {

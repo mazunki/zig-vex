@@ -74,6 +74,7 @@ pub fn generateBash(gpa: Allocator, name: []const u8, root: *const Command) ![]u
         if (!f.takesValue()) continue;
         const v = try valueWords(a, f);
         try out.print(gpa, " [\"{s} --{s}\"]=\"{s}\"", .{ n.path, f.name, v });
+        for (f.aliases) |al| try out.print(gpa, " [\"{s} --{s}\"]=\"{s}\"", .{ n.path, al, v });
         if (f.short) |s| try out.print(gpa, " [\"{s} -{c}\"]=\"{s}\"", .{ n.path, s, v });
     };
     try out.appendSlice(gpa, " )\n    local -A files=(");
@@ -153,6 +154,7 @@ pub fn generateZsh(gpa: Allocator, name: []const u8, root: *const Command) ![]u8
             if (!f.takesValue()) continue;
             const v = try valueWords(a, f);
             try out.print(gpa, "    takes['{s} --{s}']='{s}'\n", .{ n.path, f.name, v });
+            for (f.aliases) |al| try out.print(gpa, "    takes['{s} --{s}']='{s}'\n", .{ n.path, al, v });
             if (f.short) |s| try out.print(gpa, "    takes['{s} -{c}']='{s}'\n", .{ n.path, s, v });
         }
         if (takesFiles(n.cmd)) try out.print(gpa, "    files['{s}']=1\n", .{n.path});
