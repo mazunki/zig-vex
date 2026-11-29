@@ -22,6 +22,7 @@ fn subNames(a: Allocator, root: *const Command, n: Node) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     for (n.cmd.subcommands) |sub| try out.append(a, sub.name);
     if (n.cmd == root) for (cliparse.builtins(root)) |b| try out.append(a, b.name);
+    if (out.items.len > 0) try out.append(a, "help");
     if (n.cmd == &cliparse.completions_command) {
         try out.append(a, "bash");
         try out.append(a, "zsh");
@@ -93,7 +94,7 @@ pub fn generateBash(gpa: Allocator, name: []const u8, root: *const Command) ![]u
         \\    for ((i = 1; i < COMP_CWORD; i++)); do
         \\        w="${COMP_WORDS[i]}"
         \\        if [[ -n "${takes["$path $w"]+x}" ]]; then ((i++)); continue; fi
-        \\        [[ $w == -* ]] && continue
+        \\        [[ $w == -* || $w == help ]] && continue
         \\        if [[ " ${subs["$path"]} " == *" $w "* ]]; then path="$path $w"; else break; fi
         \\    done
         \\    if [[ -n "${takes["$path $prev"]+x}" ]]; then
@@ -147,6 +148,7 @@ pub fn generateZsh(gpa: Allocator, name: []const u8, root: *const Command) ![]u8
         var subs: std.ArrayList(u8) = .empty;
         for (n.cmd.subcommands) |sub| try subs.print(a, "{s}:{s}\n", .{ sub.name, try zshQuoted(a, sub.summary, true) });
         if (n.cmd == root) for (cliparse.builtins(root)) |b| try subs.print(a, "{s}:{s}\n", .{ b.name, try zshQuoted(a, b.summary, true) });
+        if (subs.items.len > 0) try subs.appendSlice(a, "help:show help for a command\n");
         if (n.cmd == &cliparse.completions_command) try subs.appendSlice(a, "bash:bash\nzsh:zsh\n");
         try out.print(gpa, "    subs['{s}']=$'{s}'\n", .{ n.path, try zshQuoted(a, subs.items, false) });
 
@@ -174,7 +176,7 @@ pub fn generateZsh(gpa: Allocator, name: []const u8, root: *const Command) ![]u8
         \\    for ((i = 2; i < CURRENT; i++)); do
         \\        w=${words[i]}
         \\        if (( ${+takes[$path $w]} )); then ((i++)); continue; fi
-        \\        [[ $w == -* ]] && continue
+        \\        [[ $w == -* || $w == help ]] && continue
         \\        local -a names; names=( ${${(f)subs[$path]}%%:*} )
         \\        if (( ${names[(Ie)$w]} )); then path="$path $w"; else break; fi
         \\    done
@@ -229,8 +231,8 @@ fn contains(hay: []const u8, needle: []const u8) !void {
 test "bash: nested commands, choices, paths, the built-in" {
     const s = try generateBash(testing.allocator, "app", &test_root);
     defer testing.allocator.free(s);
-    try contains(s, "[\".\"]=\"go config completions\"");
-    try contains(s, "[\". config\"]=\"get\"");
+    try contains(s, "[\".\"]=\"go config completions help\"");
+    try contains(s, "[\". config\"]=\"get help\"");
     try contains(s, "[\". completions\"]=\"bash zsh\"");
     try contains(s, "[\". go --color\"]=\"auto never\"");
     try contains(s, "[\". go -o\"]=\"path\"");
@@ -240,7 +242,7 @@ test "bash: nested commands, choices, paths, the built-in" {
 test "zsh: same, with descriptions" {
     const s = try generateZsh(testing.allocator, "app", &test_root);
     defer testing.allocator.free(s);
-    try contains(s, "subs['.']=$'go:go somewhere\\\\: far\\nconfig:\\ncompletions:print a shell completion script (bash, zsh)\\n'");
+    try contains(s, "subs['.']=$'go:go somewhere\\\\: far\\nconfig:\\ncompletions:print a shell completion script (bash, zsh)\\nhelp:show help for a command\\n'");
     try contains(s, "takes['. go --color']='auto never'");
     try contains(s, "files['. go']=1");
 }
