@@ -28,16 +28,28 @@ fn flagUsage(a: Allocator, out: *std.ArrayList(u8), f: Flag) !void {
 }
 
 fn flags(a: Allocator, out: *std.ArrayList(u8), cmd: *const Command) !void {
-    for (cmd.flags) |f| {
-        try out.appendSlice(a, ".TP\n");
-        try flagUsage(a, out, f);
-        try out.appendSlice(a, "\n");
-        try out.print(a, "{s}\n", .{try roff(a, f.summary)});
-        if (f.value == .choice) {
-            try out.appendSlice(a, "One of:");
-            for (f.value.choice, 0..) |c, i| try out.print(a, "{s} \\fB{s}\\fR", .{ if (i > 0) "," else "", try roff(a, c) });
-            try out.appendSlice(a, ".\n");
-        }
+    // ungrouped first, then a group at a time under its name
+    for (cmd.flags) |f| if (f.group.len == 0) try flag(a, out, f);
+    for (cmd.flags, 0..) |f, i| {
+        if (f.group.len == 0) continue;
+        const seen = for (cmd.flags[0..i]) |g| {
+            if (std.mem.eql(u8, g.group, f.group)) break true;
+        } else false;
+        if (seen) continue;
+        try out.print(a, ".PP\n\\fI{s}\\fR\n", .{try roff(a, f.group)});
+        for (cmd.flags[i..]) |g| if (std.mem.eql(u8, g.group, f.group)) try flag(a, out, g);
+    }
+}
+
+fn flag(a: Allocator, out: *std.ArrayList(u8), f: Flag) !void {
+    try out.appendSlice(a, ".TP\n");
+    try flagUsage(a, out, f);
+    try out.appendSlice(a, "\n");
+    try out.print(a, "{s}\n", .{try roff(a, f.summary)});
+    if (f.value == .choice) {
+        try out.appendSlice(a, "One of:");
+        for (f.value.choice, 0..) |c, i| try out.print(a, "{s} \\fB{s}\\fR", .{ if (i > 0) "," else "", try roff(a, c) });
+        try out.appendSlice(a, ".\n");
     }
 }
 

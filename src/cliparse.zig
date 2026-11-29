@@ -34,6 +34,8 @@ pub const Flag = struct {
     aliases: []const []const u8 = &.{},
     // names that work but are never shown: easter eggs
     hidden_aliases: []const []const u8 = &.{},
+    // help lists flags under their group's heading, in the order groups first appear; "" is plain `flags:`
+    group: []const u8 = "",
     // a value flag given alone (--color) means this; its value then only comes attached (--color=never)
     bare: ?[]const u8 = null,
     // a value flag given as --no-name means this
@@ -500,37 +502,42 @@ pub fn longForm(f: Flag, buf: []u8) []const u8 {
     return std.fmt.bufPrint(buf, "[no-]{s}", .{f.name}) catch f.name;
 }
 
-fn printFlags(cmd: *const Command) void {
+fn printFlag(f: Flag) void {
     var buf: [256]u8 = undefined;
     var long: [256]u8 = undefined;
-    for (cmd.flags) |f| {
-        const name = longForm(f, &long);
-        if (f.short) |s| {
-            std.debug.print("  -{c}, --{s: <23} {s}\n", .{ s, name, f.summary });
-        } else {
-            std.debug.print("      --{s: <23} {s}\n", .{ name, f.summary });
-        }
-        if (f.value == .choice and f.hint == null) std.debug.print("        {s: <23} {s}\n", .{ "", f.hintText(&buf) });
-        for (f.aliases) |al| std.debug.print("        {s: <23} also --{s}\n", .{ "", al });
+    const name = longForm(f, &long);
+    if (f.short) |s| {
+        std.debug.print("  -{c}, --{s: <23} {s}\n", .{ s, name, f.summary });
+    } else {
+        std.debug.print("      --{s: <23} {s}\n", .{ name, f.summary });
+    }
+    if (f.value == .choice and f.hint == null) std.debug.print("        {s: <23} {s}\n", .{ "", f.hintText(&buf) });
+    for (f.aliases) |al| std.debug.print("        {s: <23} also --{s}\n", .{ "", al });
+}
+
+// ungrouped flags (and -V, -h) under `flags:`, then each group under its own heading
+fn printFlags(cmd: *const Command, version: bool) void {
+    std.debug.print("\nflags:\n", .{});
+    for (cmd.flags) |f| if (f.group.len == 0) printFlag(f);
+    if (version) std.debug.print("  -V, --version                 print the version\n", .{});
+    std.debug.print("  -h, --help                    show this help\n", .{});
+    for (cmd.flags, 0..) |f, i| {
+        if (f.group.len == 0) continue;
+        const seen = for (cmd.flags[0..i]) |g| {
+            if (std.mem.eql(u8, g.group, f.group)) break true;
+        } else false;
+        if (seen) continue;
+        std.debug.print("\n{s}:\n", .{f.group});
+        for (cmd.flags[i..]) |g| if (std.mem.eql(u8, g.group, f.group)) printFlag(g);
     }
 }
 
 fn printHelp(path: []const *const Command) void {
     const cmd = path[path.len - 1];
-    var buf: [256]u8 = undefined;
     std.debug.print("usage:", .{});
     for (path) |c| std.debug.print(" {s}", .{c.name});
-    var long: [256]u8 = undefined;
-    for (cmd.flags) |f| {
-        const open, const close = if (f.bare != null) .{ "[=<", ">]" } else if (f.takesValue()) .{ " <", ">" } else .{ "", "" };
-        const hint = f.hintText(&buf);
-        const name = longForm(f, &long);
-        if (f.short) |s| {
-            std.debug.print(" [-{c}|--{s}{s}{s}{s}]", .{ s, name, open, hint, close });
-        } else {
-            std.debug.print(" [--{s}{s}{s}{s}]", .{ name, open, hint, close });
-        }
-    }
+    // the flags are listed below; spelling each one out here buries the arguments
+    if (cmd.flags.len > 0) std.debug.print(" [flags]", .{});
     const subs = cmd.subcommands.len > 0 or (path.len == 1 and builtins(cmd).len > 0);
     if (subs) std.debug.print(" <command> [args]", .{});
     if (cmd.positionals.len > 0) std.debug.print(" [--]", .{});
@@ -540,10 +547,7 @@ fn printHelp(path: []const *const Command) void {
     }
     std.debug.print("\n", .{});
     if (cmd.summary.len > 0) std.debug.print("\n{s}\n", .{cmd.summary});
-    std.debug.print("\nflags:\n", .{});
-    printFlags(cmd);
-    if (path.len == 1 and cmd.version != null) std.debug.print("  -V, --version                 print the version\n", .{});
-    std.debug.print("  -h, --help                    show this help\n", .{});
+    printFlags(cmd, path.len == 1 and cmd.version != null);
     if (subs) {
         std.debug.print("\ncommands:\n", .{});
         for (cmd.subcommands) |sub| std.debug.print("  {s: <12} {s}\n", .{ sub.name, sub.summary });
