@@ -32,6 +32,8 @@ pub const Flag = struct {
     summary: []const u8 = "",
     // other long names for it, "colour" for --colour
     aliases: []const []const u8 = &.{},
+    // names that work but are never shown: easter eggs
+    hidden_aliases: []const []const u8 = &.{},
     // a value flag given alone (--color) means this; its value then only comes attached (--color=never)
     bare: ?[]const u8 = null,
     // a value flag given as --no-name means this
@@ -54,6 +56,7 @@ pub const Flag = struct {
     pub fn named(f: Flag, name: []const u8) bool {
         if (std.mem.eql(u8, f.name, name)) return true;
         for (f.aliases) |al| if (std.mem.eql(u8, al, name)) return true;
+        for (f.hidden_aliases) |al| if (std.mem.eql(u8, al, name)) return true;
         return false;
     }
 
@@ -542,7 +545,7 @@ const test_root: Command = .{
         .{
             .name = "go",
             .flags = &.{
-                .{ .name = "verbose", .short = 'v' },
+                .{ .name = "verbose", .short = 'v', .hidden_aliases = &.{"chatty"} },
                 .{ .name = "out", .short = 'o', .value = .path },
                 .{ .name = "color", .value = choicesOf(Color) },
                 .{ .name = "count", .short = 'n', .value = .int },
@@ -635,6 +638,13 @@ test "an optional value: alone, attached, --no-, and by another name" {
     try testing.expectEqualStrings("auto", p.flags[1].value.?);
     try testing.expectError(error.InvalidFlagValue, runArgs(&.{ "go", "--paint=x" }));
     try testing.expectError(error.UnexpectedFlagValue, runArgs(&.{ "go", "--no-paint=auto" }));
+}
+
+test "a hidden alias works, --no- too" {
+    try runArgs(&.{ "go", "--chatty", "--no-chatty" });
+    const p = Seen.parsed.?;
+    try testing.expectEqualStrings("verbose", p.flags[0].name);
+    try testing.expect(p.flags[1].off);
 }
 
 test "flagBool" {
