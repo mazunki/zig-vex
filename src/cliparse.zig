@@ -216,7 +216,18 @@ pub fn exitCode(err: anyerror) ?u8 {
     return null;
 }
 
+pub const Options = struct {
+    // colour help and hints (the caller knows the terminal and NO_COLOR)
+    color: bool = false,
+};
+
 pub fn run(gpa: std.mem.Allocator, root: *const Command, ctx: *anyopaque, args: []const []const u8) !void {
+    return runWith(gpa, root, ctx, args, .{});
+}
+
+pub fn runWith(gpa: std.mem.Allocator, root: *const Command, ctx: *anyopaque, args: []const []const u8, opts: Options) !void {
+    paint = opts.color;
+    defer paint = false;
     var parsed: ParsedArgs = .{};
     defer parsed.deinit(gpa);
     try parsed.path.append(gpa, root);
@@ -224,7 +235,11 @@ pub fn run(gpa: std.mem.Allocator, root: *const Command, ctx: *anyopaque, args: 
     var cmd = root;
     var i: usize = 0;
     while (true) {
-        switch (try consumeFlags(gpa, &parsed, cmd, args, &i, cmd == root)) {
+        const outcome = consumeFlags(gpa, &parsed, cmd, args, &i, cmd == root) catch |err| {
+            printHint(parsed.path.items);
+            return err;
+        };
+        switch (outcome) {
             .help => {
                 try helpTopic(gpa, &parsed, args[i..]);
                 return printHelp(parsed.path.items);
@@ -263,7 +278,10 @@ pub fn run(gpa: std.mem.Allocator, root: *const Command, ctx: *anyopaque, args: 
     }
 
     while (i < args.len) : (i += 1) try parsed.positionals.append(gpa, args[i]);
-    try checkPositionals(cmd, parsed.positionals.items.len);
+    checkPositionals(cmd, parsed.positionals.items.len) catch |err| {
+        printHint(parsed.path.items);
+        return err;
+    };
     const handler = cmd.handler orelse {
         printHelp(parsed.path.items);
         return error.MissingCommand;
@@ -518,42 +536,90 @@ pub fn longForm(f: Flag, buf: []u8) []const u8 {
     return std.fmt.bufPrint(buf, "[no-]{s}", .{f.name}) catch f.name;
 }
 
+// help in colour; set by runWith for one run
+var paint = false;
+
+fn sgr(code: []const u8) void {
+    if (paint) std.debug.print("\x1b[{s}m", .{code});
+}
+
+const bold = "1";
+const name_colour = "36";
+const dim = "2";
+const reset = "0";
+
 fn printFlag(f: Flag) void {
     var buf: [256]u8 = undefined;
     var long: [256]u8 = undefined;
     const name = longForm(f, &long);
+    sgr(name_colour);
     if (f.short) |s| {
-        std.debug.print("  -{c}, --{s: <23} {s}\n", .{ s, name, f.summary });
+        std.debug.print("  -{c}, --{s: <23}", .{ s, name });
     } else {
-        std.debug.print("      --{s: <23} {s}\n", .{ name, f.summary });
+        std.debug.print("      --{s: <23}", .{name});
     }
-    if (f.value == .choice and f.hint == null) std.debug.print("        {s: <23} {s}\n", .{ "", f.hintText(&buf) });
-    for (f.aliases) |al| std.debug.print("        {s: <23} also --{s}\n", .{ "", al });
+    sgr(reset);
+    std.debug.print(" {s}\n", .{f.summary});
+    if (f.value == .choice and f.hint == null) {
+        std.debug.print("        {s: <23} ", .{""});
+        sgr(dim);
+        std.debug.print("{s}", .{f.hintText(&buf)});
+        sgr(reset);
+        std.debug.print("\n", .{});
+    }
+    for (f.aliases) |al| {
+        std.debug.print("        {s: <23} ", .{""});
+        sgr(dim);
+        std.debug.print("also --{s}", .{al});
+        sgr(reset);
+        std.debug.print("\n", .{});
+    }
+}
+
+fn heading(text: []const u8) void {
+    std.debug.print("\n", .{});
+    sgr(bold);
+    std.debug.print("{s}:", .{text});
+    sgr(reset);
+    std.debug.print("\n", .{});
+}
+
+fn builtinFlag(short: u8, long: []const u8, summary: []const u8) void {
+    sgr(name_colour);
+    std.debug.print("  -{c}, --{s: <23}", .{ short, long });
+    sgr(reset);
+    std.debug.print(" {s}\n", .{summary});
 }
 
 // ungrouped flags (and -V, -h) under `flags:`, then each group under its own heading
 fn printFlags(cmd: *const Command, version: bool) void {
-    std.debug.print("\nflags:\n", .{});
+    heading("flags");
     for (cmd.flags) |f| if (f.group.len == 0) printFlag(f);
-    if (version) std.debug.print("  -V, --version                 print the version\n", .{});
-    std.debug.print("  -h, --help                    show this help\n", .{});
+    if (version) builtinFlag('V', "version", "print the version");
+    builtinFlag('h', "help", "show this help");
     for (cmd.flags, 0..) |f, i| {
         if (f.group.len == 0) continue;
         const seen = for (cmd.flags[0..i]) |g| {
             if (std.mem.eql(u8, g.group, f.group)) break true;
         } else false;
         if (seen) continue;
-        std.debug.print("\n{s}:\n", .{f.group});
+        heading(f.group);
         for (cmd.flags[i..]) |g| if (std.mem.eql(u8, g.group, f.group)) printFlag(g);
     }
 }
 
-fn printHelp(path: []const *const Command) void {
+fn hasSubs(path: []const *const Command) bool {
     const cmd = path[path.len - 1];
-    const subs = cmd.subcommands.len > 0 or (path.len == 1 and builtins(cmd).len > 0);
+    return cmd.subcommands.len > 0 or (path.len == 1 and builtins(cmd).len > 0);
+}
+
+fn printUsage(path: []const *const Command) void {
+    const cmd = path[path.len - 1];
     const lines: []const []const []const u8 = if (cmd.usages.len > 0) cmd.usages else &.{&.{}};
     for (lines, 0..) |shown, n| {
+        sgr(bold);
         std.debug.print("{s}", .{if (n == 0) "usage:" else "      "});
+        sgr(reset);
         for (path) |c| std.debug.print(" {s}", .{c.name});
         // the flags are listed below; spelling each one out here buries the arguments
         if (cmd.flags.len > 0) std.debug.print(" [flags]", .{});
@@ -563,7 +629,7 @@ fn printHelp(path: []const *const Command) void {
             if (f.short) |s| std.debug.print(" -{c}", .{s}) else std.debug.print(" --{s}", .{f.name});
             if (f.takesNext()) std.debug.print(" <{s}>", .{placeholder(f.*, &buf)});
         }
-        if (subs) std.debug.print(" <command> [args]", .{});
+        if (hasSubs(path)) std.debug.print(" <command> [args]", .{});
         if (cmd.positionals.len > 0) std.debug.print(" [--]", .{});
         for (cmd.positionals) |p| {
             const suffix = if (p.variadic) "..." else "";
@@ -571,16 +637,42 @@ fn printHelp(path: []const *const Command) void {
         }
         std.debug.print("\n", .{});
     }
+}
+
+// after a usage mistake: how it's called, and where the rest is
+fn printHint(path: []const *const Command) void {
+    printUsage(path);
+    sgr(dim);
+    std.debug.print("run `", .{});
+    for (path, 0..) |c, i| std.debug.print("{s}{s}", .{ if (i > 0) " " else "", c.name });
+    std.debug.print(" --help` for more", .{});
+    sgr(reset);
+    std.debug.print("\n", .{});
+}
+
+fn printHelp(path: []const *const Command) void {
+    const cmd = path[path.len - 1];
+    printUsage(path);
     if (cmd.summary.len > 0) std.debug.print("\n{s}\n", .{cmd.summary});
     printFlags(cmd, path.len == 1 and cmd.version != null);
-    if (subs) {
-        std.debug.print("\ncommands:\n", .{});
-        for (cmd.subcommands) |sub| std.debug.print("  {s: <12} {s}\n", .{ sub.name, sub.summary });
-        if (path.len == 1) for (builtins(cmd)) |b| std.debug.print("  {s: <12} {s}\n", .{ b.name, b.summary });
+    if (hasSubs(path)) {
+        heading("commands");
+        for (cmd.subcommands) |sub| printCommand(sub);
+        if (path.len == 1) for (builtins(cmd)) |b| printCommand(b.*);
+        sgr(dim);
         std.debug.print("\nrun `", .{});
         for (path) |c| std.debug.print("{s} ", .{c.name});
-        std.debug.print("<command> --help` for a command's own flags and arguments\n", .{});
+        std.debug.print("<command> --help` for a command's own flags and arguments", .{});
+        sgr(reset);
+        std.debug.print("\n", .{});
     }
+}
+
+fn printCommand(c: Command) void {
+    sgr(bold);
+    std.debug.print("  {s: <12}", .{c.name});
+    sgr(reset);
+    std.debug.print(" {s}\n", .{c.summary});
 }
 
 const testing = std.testing;
