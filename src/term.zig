@@ -6,10 +6,13 @@ const cliparse = @import("cliparse.zig");
 
 pub const When = enum { auto, always, never };
 
+// --color alone is always, --no-color never; a value only as --color=…
 pub const color_flag: cliparse.Flag = .{
     .name = "color",
     .aliases = &.{"colour"},
     .value = cliparse.choicesOf(When),
+    .bare = "always",
+    .no = "never",
     .summary = "colour the output (default auto)",
 };
 

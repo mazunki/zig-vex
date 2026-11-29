@@ -39,6 +39,14 @@ fn valueWords(a: Allocator, f: cliparse.Flag) ![]const u8 {
     };
 }
 
+// the choices an optional value offers as --name=choice
+fn attached(f: cliparse.Flag) ?[]const []const u8 {
+    return switch (f.value) {
+        .choice => |cs| cs,
+        else => null,
+    };
+}
+
 fn takesFiles(cmd: *const Command) bool {
     for (cmd.positionals) |p| {
         if (p.path) return true;
@@ -64,14 +72,15 @@ pub fn generateBash(gpa: Allocator, name: []const u8, root: *const Command) ![]u
         var fl: std.ArrayList(u8) = .empty;
         for (n.cmd.flags) |f| {
             try fl.print(a, "--{s} ", .{f.name});
-            if (!f.takesValue()) try fl.print(a, "--no-{s} ", .{f.name});
+            if (f.negatable()) try fl.print(a, "--no-{s} ", .{f.name});
+            if (f.bare != null) if (attached(f)) |cs| for (cs) |c| try fl.print(a, "--{s}={s} ", .{ f.name, c });
         }
         if (n.cmd == root and root.version != null) try fl.appendSlice(a, "--version ");
         try out.print(gpa, " [\"{s}\"]=\"{s}--help\"", .{ n.path, fl.items });
     }
     try out.appendSlice(gpa, " )\n    local -A takes=(");
     for (ns) |n| for (n.cmd.flags) |f| {
-        if (!f.takesValue()) continue;
+        if (!f.takesNext()) continue;
         const v = try valueWords(a, f);
         try out.print(gpa, " [\"{s} --{s}\"]=\"{s}\"", .{ n.path, f.name, v });
         for (f.aliases) |al| try out.print(gpa, " [\"{s} --{s}\"]=\"{s}\"", .{ n.path, al, v });
@@ -144,14 +153,15 @@ pub fn generateZsh(gpa: Allocator, name: []const u8, root: *const Command) ![]u8
         var fl: std.ArrayList(u8) = .empty;
         for (n.cmd.flags) |f| {
             try fl.print(a, "--{s}:{s}\n", .{ f.name, try zshQuoted(a, f.summary, true) });
-            if (!f.takesValue()) try fl.print(a, "--no-{s}:off\\: {s}\n", .{ f.name, try zshQuoted(a, f.summary, true) });
+            if (f.negatable()) try fl.print(a, "--no-{s}:off\\: {s}\n", .{ f.name, try zshQuoted(a, f.summary, true) });
+            if (f.bare != null) if (attached(f)) |cs| for (cs) |c| try fl.print(a, "--{s}={s}:{s}\n", .{ f.name, c, try zshQuoted(a, f.summary, true) });
         }
         if (n.cmd == root and root.version != null) try fl.appendSlice(a, "--version:print the version\n");
         try fl.appendSlice(a, "--help:show help\n");
         try out.print(gpa, "    flags['{s}']=$'{s}'\n", .{ n.path, try zshQuoted(a, fl.items, false) });
 
         for (n.cmd.flags) |f| {
-            if (!f.takesValue()) continue;
+            if (!f.takesNext()) continue;
             const v = try valueWords(a, f);
             try out.print(gpa, "    takes['{s} --{s}']='{s}'\n", .{ n.path, f.name, v });
             for (f.aliases) |al| try out.print(gpa, "    takes['{s} --{s}']='{s}'\n", .{ n.path, al, v });

@@ -32,9 +32,23 @@ pub const Flag = struct {
     summary: []const u8 = "",
     // other long names for it, "colour" for --colour
     aliases: []const []const u8 = &.{},
+    // a value flag given alone (--color) means this; its value then only comes attached (--color=never)
+    bare: ?[]const u8 = null,
+    // a value flag given as --no-name means this
+    no: ?[]const u8 = null,
 
     pub fn takesValue(f: Flag) bool {
         return f.value != .none;
+    }
+
+    // whether the next argument is its value
+    pub fn takesNext(f: Flag) bool {
+        return f.takesValue() and f.bare == null;
+    }
+
+    // whether --no-name is a thing
+    pub fn negatable(f: Flag) bool {
+        return !f.takesValue() or f.no != null;
     }
 
     pub fn named(f: Flag, name: []const u8) bool {
@@ -311,12 +325,12 @@ fn consumeFlags(gpa: std.mem.Allocator, parsed: *ParsedArgs, cmd: *const Command
             const eq = std.mem.indexOfScalar(u8, body, '=');
             const name = body[0 .. eq orelse body.len];
             if (findFlag(cmd, name) == null and std.mem.startsWith(u8, name, "no-")) {
-                if (findFlag(cmd, name[3..])) |flag| if (!flag.takesValue()) {
+                if (findFlag(cmd, name[3..])) |flag| if (flag.negatable()) {
                     if (eq != null) {
                         complain("--{s} takes no value", .{name});
                         return error.UnexpectedFlagValue;
                     }
-                    try parsed.flags.append(gpa, .{ .name = flag.name, .value = null, .off = true });
+                    if (flag.no) |v| try add(gpa, parsed, flag, v) else try parsed.flags.append(gpa, .{ .name = flag.name, .value = null, .off = true });
                     continue;
                 };
             }
@@ -330,6 +344,8 @@ fn consumeFlags(gpa: std.mem.Allocator, parsed: *ParsedArgs, cmd: *const Command
                     return error.UnexpectedFlagValue;
                 }
                 try add(gpa, parsed, flag, body[e + 1 ..]);
+            } else if (flag.bare) |v| {
+                try add(gpa, parsed, flag, v);
             } else if (flag.takesValue()) {
                 i.* += 1;
                 if (i.* >= args.len) {
@@ -354,6 +370,8 @@ fn consumeFlags(gpa: std.mem.Allocator, parsed: *ParsedArgs, cmd: *const Command
                 }
                 if (k + 1 < tok.len) {
                     try add(gpa, parsed, flag, tok[k + 1 ..]);
+                } else if (flag.bare) |v| {
+                    try add(gpa, parsed, flag, v);
                 } else {
                     i.* += 1;
                     if (i.* >= args.len) {
@@ -438,9 +456,9 @@ pub fn builtins(root: *const Command) []const *const Command {
     return &.{};
 }
 
-// `[no-]name` for switches, `name` otherwise
+// `[no-]name` when --no-name works, `name` otherwise
 pub fn longForm(f: Flag, buf: []u8) []const u8 {
-    if (f.takesValue()) return f.name;
+    if (!f.negatable()) return f.name;
     return std.fmt.bufPrint(buf, "[no-]{s}", .{f.name}) catch f.name;
 }
 
@@ -466,7 +484,7 @@ fn printHelp(path: []const *const Command) void {
     for (path) |c| std.debug.print(" {s}", .{c.name});
     var long: [256]u8 = undefined;
     for (cmd.flags) |f| {
-        const open, const close = if (f.takesValue()) .{ " <", ">" } else .{ "", "" };
+        const open, const close = if (f.bare != null) .{ "[=<", ">]" } else if (f.takesValue()) .{ " <", ">" } else .{ "", "" };
         const hint = f.hintText(&buf);
         const name = longForm(f, &long);
         if (f.short) |s| {
@@ -528,7 +546,7 @@ const test_root: Command = .{
                 .{ .name = "out", .short = 'o', .value = .path },
                 .{ .name = "color", .value = choicesOf(Color) },
                 .{ .name = "count", .short = 'n', .value = .int },
-                .{ .name = "paint", .aliases = &.{"colour"}, .value = choicesOf(Color) },
+                .{ .name = "paint", .short = 'p', .aliases = &.{"colour"}, .value = choicesOf(Color), .bare = "always", .no = "never" },
             },
             .positionals = &.{.{ .name = "thing", .required = false, .variadic = true }},
             .handler = Seen.handler,
@@ -600,13 +618,23 @@ test "--no- turns a switch off, the last word wins" {
     try testing.expectError(error.UnexpectedFlagValue, runArgs(&.{ "go", "--no-verbose=1" }));
 }
 
-test "a flag by another name" {
-    try runArgs(&.{ "go", "--colour=auto", "--colour", "never" });
-    const p = Seen.parsed.?;
+test "an optional value: alone, attached, --no-, and by another name" {
+    try runArgs(&.{ "go", "--paint", "x" });
+    var p = Seen.parsed.?;
+    try testing.expectEqualStrings("always", p.flags[0].value.?);
+    try testing.expectEqualStrings("x", p.pos[0]);
+    try runArgs(&.{ "go", "--colour=auto", "--no-paint", "-p" });
+    p = Seen.parsed.?;
     try testing.expectEqualStrings("paint", p.flags[0].name);
     try testing.expectEqualStrings("auto", p.flags[0].value.?);
     try testing.expectEqualStrings("never", p.flags[1].value.?);
-    try testing.expectError(error.InvalidFlagValue, runArgs(&.{ "go", "--colour=x" }));
+    try testing.expectEqualStrings("always", p.flags[2].value.?);
+    try runArgs(&.{ "go", "--no-colour", "-pauto" });
+    p = Seen.parsed.?;
+    try testing.expectEqualStrings("never", p.flags[0].value.?);
+    try testing.expectEqualStrings("auto", p.flags[1].value.?);
+    try testing.expectError(error.InvalidFlagValue, runArgs(&.{ "go", "--paint=x" }));
+    try testing.expectError(error.UnexpectedFlagValue, runArgs(&.{ "go", "--no-paint=auto" }));
 }
 
 test "flagBool" {

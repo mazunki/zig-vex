@@ -21,7 +21,9 @@ fn flagUsage(a: Allocator, out: *std.ArrayList(u8), f: Flag) !void {
     if (f.short) |s| try out.print(a, "\\fB\\-{c}\\fR, ", .{s});
     var long: [256]u8 = undefined;
     try out.print(a, "\\fB\\-\\-{s}\\fR", .{try roff(a, cliparse.longForm(f, &long))});
-    if (f.takesValue()) try out.print(a, " \\fI{s}\\fR", .{try roff(a, f.hintText(&buf))});
+    if (f.bare != null) {
+        try out.print(a, "[=\\fI{s}\\fR]", .{try roff(a, f.hintText(&buf))});
+    } else if (f.takesValue()) try out.print(a, " \\fI{s}\\fR", .{try roff(a, f.hintText(&buf))});
     for (f.aliases) |al| try out.print(a, ", \\fB\\-\\-{s}\\fR", .{try roff(a, al)});
 }
 

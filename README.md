@@ -59,6 +59,8 @@ hi manpage > hi.1
 - `manpage` with `.manpage = true`: a roff page for the whole tree
 - every switch also has a `--no-` form; the last one given wins, `flagBool` tells you which (or `null` when it wasn't given at all, so a config file can decide)
 - `-abc` bundles, `-ovalue` and `-o value`, `--flag=value` and `--flag value`
+- `.aliases` for other long names (`--colour` for `--color`)
+- optional values: with `.bare`, `--flag` alone means that value and a value only comes as `--flag=value`, so `--flag word` never eats the next argument; `.no` gives a value flag a `--no-` form
 - flag values are checked while parsing: `.int`, `.float`, `.path`, `.text`, or a `.choice` (`choicesOf` turns an enum into one); read them back with `flagEnum`, `flagInt`, `flagFloat`
 - `exitCode(err)`: 2 for a usage mistake, 141 for a closed pipe (`| head`), `null` for errors that are your own
 
@@ -66,5 +68,5 @@ flags come before the arguments, on purpose: the first word that isn't a flag (o
 
 ## also in here
 
-- `vex.term`: `--color auto|always|never` that respects `NO_COLOR` and `CLICOLOR_FORCE`, the terminal's width, whether its background is light or dark, truecolor escapes, and fitting text into columns
+- `vex.term`: `--[no-]color[=auto|always|never]` (or `--colour`; alone it's `always`) that respects `NO_COLOR` and `CLICOLOR_FORCE`, the terminal's width, whether its background is light or dark, truecolor escapes, and fitting text into columns
 - `vex.xdg`: where your app's data, config and runtime files go
