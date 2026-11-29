@@ -13,7 +13,8 @@ pub const color_flag: cliparse.Flag = .{
     .value = cliparse.choicesOf(When),
     .bare = "always",
     .no = "never",
-    .summary = "colour the output (default auto)",
+    .default = "auto",
+    .summary = "colour the output; --color alone means always",
 };
 
 fn nonEmpty(env: *const std.process.Environ.Map, key: []const u8) bool {

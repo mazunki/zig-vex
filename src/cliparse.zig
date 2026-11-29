@@ -30,12 +30,17 @@ pub const Flag = struct {
     // shown as <hint>; derived from `value` when null
     hint: ?[]const u8 = null,
     summary: []const u8 = "",
-    // other long names for it, "colour" for --colour
+    // the man page's text for it, when the summary leaves things out
+    description: []const u8 = "",
+    // other long names for it, "colour" for --colour; help leaves them out, the man page lists them
     aliases: []const []const u8 = &.{},
     // names that work but are never shown: easter eggs
     hidden_aliases: []const []const u8 = &.{},
     // help lists flags under their group's heading, in the order groups first appear; "" is plain `flags:`
     group: []const u8 = "",
+    // what's in effect when the flag isn't given: one of the choices, which help shows in bold, or
+    // any text; the man page has it either way
+    default: ?[]const u8 = null,
     // a value flag given alone (--color) means this; its value then only comes attached (--color=never)
     bare: ?[]const u8 = null,
     // a value flag given as --no-name means this
@@ -107,7 +112,8 @@ pub const Command = struct {
     subcommands: []const Command = &.{},
     // null for a command that only groups subcommands
     handler: ?HandlerFn = null,
-    // usage lines, each naming the flags it spells out (the arguments follow); none: one plain line
+    // usage lines, each naming the flags it spells out, "[name]" for an optional one (the arguments
+    // follow); none: one plain line
     usages: []const []const []const u8 = &.{},
     // root only
     version: ?[]const u8 = null,
@@ -115,6 +121,8 @@ pub const Command = struct {
     completions: bool = false,
     // root only: a built-in `manpage`, printing a man page of the whole tree
     manpage: bool = false,
+    // root only: the man page help points to; defaults to root's own with `manpage`
+    man: ?[]const u8 = null,
 };
 
 pub const completions_command: Command = .{
@@ -519,18 +527,23 @@ pub fn builtins(root: *const Command) []const *const Command {
     return &.{};
 }
 
-// `[no-]name` when --no-name works, `name` otherwise
 // what stands for a flag's value in a usage line: its hint, else its name for paths and text
 pub fn placeholder(f: Flag, buf: []u8) []const u8 {
     if (f.hint == null and (f.value == .path or f.value == .text)) return f.name;
     return f.hintText(buf);
 }
 
-// a usage line's flags, checked against the command's own
-pub fn usageFlag(cmd: *const Command, name: []const u8) *const Flag {
-    return findFlag(cmd, name) orelse std.debug.panic("usage of '{s}' names no flag '{s}'", .{ cmd.name, name });
+pub const UsageFlag = struct { flag: *const Flag, optional: bool };
+
+// a usage line's flag, checked against the command's own
+pub fn usageFlag(cmd: *const Command, word: []const u8) UsageFlag {
+    const optional = word.len > 2 and word[0] == '[' and word[word.len - 1] == ']';
+    const name = if (optional) word[1 .. word.len - 1] else word;
+    const f = findFlag(cmd, name) orelse std.debug.panic("usage of '{s}' names no flag '{s}'", .{ cmd.name, name });
+    return .{ .flag = f, .optional = optional };
 }
 
+// `[no-]name` when --no-name works, `name` otherwise
 pub fn longForm(f: Flag, buf: []u8) []const u8 {
     if (!f.negatable()) return f.name;
     return std.fmt.bufPrint(buf, "[no-]{s}", .{f.name}) catch f.name;
@@ -544,36 +557,63 @@ fn sgr(code: []const u8) void {
 }
 
 const bold = "1";
+// names that stand for something, as the man page's italics
+const under = "4";
+
+fn printName(name: []const u8, suffix: []const u8) void {
+    sgr(under);
+    std.debug.print("{s}", .{name});
+    sgr(reset);
+    std.debug.print("{s}", .{suffix});
+}
 const name_colour = "36";
-const dim = "2";
 const reset = "0";
 
-fn printFlag(f: Flag) void {
-    var buf: [256]u8 = undefined;
+// summaries line up past the widest flag, unless that one is wider than this
+const max_col = 44;
+
+// how wide printFlag writes the flag itself
+fn flagWidth(f: Flag) usize {
     var long: [256]u8 = undefined;
-    const name = longForm(f, &long);
-    sgr(name_colour);
-    if (f.short) |s| {
-        std.debug.print("  -{c}, --{s: <23}", .{ s, name });
-    } else {
-        std.debug.print("      --{s: <23}", .{name});
-    }
-    sgr(reset);
-    std.debug.print(" {s}\n", .{f.summary});
+    var w = 8 + longForm(f, &long).len;
+    if (!f.takesValue()) return w;
     if (f.value == .choice and f.hint == null) {
-        std.debug.print("        {s: <23} ", .{""});
-        sgr(dim);
-        std.debug.print("{s}", .{f.hintText(&buf)});
-        sgr(reset);
-        std.debug.print("\n", .{});
+        for (f.value.choice, 0..) |c, i| w += c.len + @intFromBool(i > 0);
+    } else {
+        var buf: [256]u8 = undefined;
+        w += placeholder(f, &buf).len;
     }
-    for (f.aliases) |al| {
-        std.debug.print("        {s: <23} ", .{""});
-        sgr(dim);
-        std.debug.print("also --{s}", .{al});
-        sgr(reset);
-        std.debug.print("\n", .{});
+    return w + 3;
+}
+
+fn printFlag(f: Flag, col: usize) void {
+    var long: [256]u8 = undefined;
+    sgr(name_colour);
+    if (f.short) |s| std.debug.print("  -{c}, ", .{s}) else std.debug.print("      ", .{});
+    std.debug.print("--{s}", .{longForm(f, &long)});
+    sgr(reset);
+    if (f.takesValue()) {
+        // attached only (--color=never) when the flag works bare
+        std.debug.print("{s}", .{if (f.bare != null) "[=" else " <"});
+        if (f.value == .choice and f.hint == null) {
+            for (f.value.choice, 0..) |c, i| {
+                if (i > 0) std.debug.print("|", .{});
+                const is_default = if (f.default) |d| std.mem.eql(u8, d, c) else false;
+                sgr(if (is_default) bold else name_colour);
+                std.debug.print("{s}", .{c});
+                sgr(reset);
+            }
+        } else {
+            var buf: [256]u8 = undefined;
+            printName(placeholder(f, &buf), "");
+        }
+        std.debug.print("{s}", .{if (f.bare != null) "]" else ">"});
     }
+    summary(flagWidth(f), col, f.summary);
+}
+
+fn summary(w: usize, col: usize, text: []const u8) void {
+    std.debug.print("{[0]s: <[1]}{[2]s}\n", .{ "", if (w + 2 > col) 2 else col - w, text });
 }
 
 fn heading(text: []const u8) void {
@@ -584,19 +624,25 @@ fn heading(text: []const u8) void {
     std.debug.print("\n", .{});
 }
 
-fn builtinFlag(short: u8, long: []const u8, summary: []const u8) void {
+fn builtinFlag(short: u8, long: []const u8, text: []const u8, col: usize) void {
     sgr(name_colour);
-    std.debug.print("  -{c}, --{s: <23}", .{ short, long });
+    std.debug.print("  -{c}, --{s}", .{ short, long });
     sgr(reset);
-    std.debug.print(" {s}\n", .{summary});
+    summary(8 + long.len, col, text);
 }
 
 // ungrouped flags (and -V, -h) under `flags:`, then each group under its own heading
 fn printFlags(cmd: *const Command, version: bool) void {
+    var widest: usize = 8 + "version".len;
+    for (cmd.flags) |f| {
+        const w = flagWidth(f);
+        if (w <= max_col - 2) widest = @max(widest, w);
+    }
+    const col = widest + 2;
     heading("flags");
-    for (cmd.flags) |f| if (f.group.len == 0) printFlag(f);
-    if (version) builtinFlag('V', "version", "print the version");
-    builtinFlag('h', "help", "show this help");
+    for (cmd.flags) |f| if (f.group.len == 0) printFlag(f, col);
+    if (version) builtinFlag('V', "version", "print the version", col);
+    builtinFlag('h', "help", "show this help", col);
     for (cmd.flags, 0..) |f, i| {
         if (f.group.len == 0) continue;
         const seen = for (cmd.flags[0..i]) |g| {
@@ -604,7 +650,7 @@ fn printFlags(cmd: *const Command, version: bool) void {
         } else false;
         if (seen) continue;
         heading(f.group);
-        for (cmd.flags[i..]) |g| if (std.mem.eql(u8, g.group, f.group)) printFlag(g);
+        for (cmd.flags[i..]) |g| if (std.mem.eql(u8, g.group, f.group)) printFlag(g, col);
     }
 }
 
@@ -619,21 +665,38 @@ fn printUsage(path: []const *const Command) void {
     for (lines, 0..) |shown, n| {
         sgr(bold);
         std.debug.print("{s}", .{if (n == 0) "usage:" else "      "});
-        sgr(reset);
         for (path) |c| std.debug.print(" {s}", .{c.name});
+        sgr(reset);
         // the flags are listed below; spelling each one out here buries the arguments
-        if (cmd.flags.len > 0) std.debug.print(" [flags]", .{});
-        for (shown) |name| {
-            const f = usageFlag(cmd, name);
-            var buf: [256]u8 = undefined;
-            if (f.short) |s| std.debug.print(" -{c}", .{s}) else std.debug.print(" --{s}", .{f.name});
-            if (f.takesNext()) std.debug.print(" <{s}>", .{placeholder(f.*, &buf)});
+        if (cmd.flags.len > 0) {
+            std.debug.print(" [", .{});
+            printName("flags", "]");
         }
-        if (hasSubs(path)) std.debug.print(" <command> [args]", .{});
+        for (shown) |word| {
+            const u = usageFlag(cmd, word);
+            const f = u.flag;
+            var buf: [256]u8 = undefined;
+            std.debug.print(" {s}", .{if (u.optional) "[" else ""});
+            sgr(name_colour);
+            if (f.short) |s| std.debug.print("-{c}", .{s}) else std.debug.print("--{s}", .{f.name});
+            sgr(reset);
+            if (f.takesNext()) {
+                std.debug.print(" <", .{});
+                printName(placeholder(f.*, &buf), ">");
+            }
+            if (u.optional) std.debug.print("]", .{});
+        }
+        if (hasSubs(path)) {
+            std.debug.print(" <", .{});
+            printName("command", "> [");
+            printName("args", "]");
+        }
         if (cmd.positionals.len > 0) std.debug.print(" [--]", .{});
         for (cmd.positionals) |p| {
             const suffix = if (p.variadic) "..." else "";
-            if (p.required) std.debug.print(" <{s}{s}>", .{ p.name, suffix }) else std.debug.print(" [{s}{s}]", .{ p.name, suffix });
+            std.debug.print(" {s}", .{if (p.required) "<" else "["});
+            printName(p.name, suffix);
+            std.debug.print("{s}", .{if (p.required) ">" else "]"});
         }
         std.debug.print("\n", .{});
     }
@@ -642,12 +705,9 @@ fn printUsage(path: []const *const Command) void {
 // after a usage mistake: how it's called, and where the rest is
 fn printHint(path: []const *const Command) void {
     printUsage(path);
-    sgr(dim);
     std.debug.print("run `", .{});
     for (path, 0..) |c, i| std.debug.print("{s}{s}", .{ if (i > 0) " " else "", c.name });
-    std.debug.print(" --help` for more", .{});
-    sgr(reset);
-    std.debug.print("\n", .{});
+    std.debug.print(" --help` for more\n", .{});
 }
 
 fn printHelp(path: []const *const Command) void {
@@ -659,12 +719,13 @@ fn printHelp(path: []const *const Command) void {
         heading("commands");
         for (cmd.subcommands) |sub| printCommand(sub);
         if (path.len == 1) for (builtins(cmd)) |b| printCommand(b.*);
-        sgr(dim);
         std.debug.print("\nrun `", .{});
         for (path) |c| std.debug.print("{s} ", .{c.name});
-        std.debug.print("<command> --help` for a command's own flags and arguments", .{});
-        sgr(reset);
-        std.debug.print("\n", .{});
+        std.debug.print("<command> --help` for a command's own flags and arguments\n", .{});
+    }
+    const root = path[0];
+    if (root.man orelse if (root.manpage) root.name else null) |page| {
+        std.debug.print("\nsee `man 1 {s}` for more\n", .{page});
     }
 }
 

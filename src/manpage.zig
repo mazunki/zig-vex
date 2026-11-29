@@ -46,7 +46,9 @@ fn flag(a: Allocator, out: *std.ArrayList(u8), f: Flag) !void {
     try out.appendSlice(a, ".TP\n");
     try flagUsage(a, out, f);
     try out.appendSlice(a, "\n");
-    try out.print(a, "{s}\n", .{try roff(a, f.summary)});
+    try out.appendSlice(a, try roff(a, if (f.description.len > 0) f.description else f.summary));
+    if (f.default) |d| try out.print(a, " (default: \\fB{s}\\fR)", .{try roff(a, d)});
+    try out.appendSlice(a, "\n");
 }
 
 fn usages(cmd: *const Command) []const []const []const u8 {
@@ -56,32 +58,36 @@ fn usages(cmd: *const Command) []const []const []const u8 {
 fn synopsis(a: Allocator, out: *std.ArrayList(u8), path: []const u8, cmd: *const Command, root: *const Command) !void {
     for (usages(cmd), 0..) |shown, n| {
         if (n > 0) try out.appendSlice(a, ".br\n");
-        try out.print(a, ".B {s}\n{s}\n", .{ try roff(a, path), try args(a, cmd, root, shown) });
+        try out.print(a, ".B {s}\n{s}\n", .{ try roff(a, path), try args(a, cmd, root, shown, "\\fI") });
     }
 }
 
-// what follows a command's name, set in roman with italic names; `shown`: flags the usage spells out
-fn args(a: Allocator, cmd: *const Command, root: *const Command, shown: []const []const u8) ![]const u8 {
+// what follows a command's name, set in roman with names in `it`; `shown`: flags the usage spells out
+fn args(a: Allocator, cmd: *const Command, root: *const Command, shown: []const []const u8, it: []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
-    if (cmd.flags.len > 0) try out.appendSlice(a, " \\fR[\\fIflags\\fR]");
-    for (shown) |name| {
-        const f = cliparse.usageFlag(cmd, name);
+    if (cmd.flags.len > 0) try out.print(a, " \\fR[{s}flags\\fR]", .{it});
+    for (shown) |word| {
+        const u = cliparse.usageFlag(cmd, word);
+        const f = u.flag;
         var buf: [256]u8 = undefined;
-        if (f.short) |s| try out.print(a, " \\fB\\-{c}\\fR", .{s}) else try out.print(a, " \\fB\\-\\-{s}\\fR", .{try roff(a, f.name)});
-        if (f.takesNext()) try out.print(a, " \\fI{s}\\fR", .{try roff(a, cliparse.placeholder(f.*, &buf))});
+        try out.appendSlice(a, if (u.optional) " [" else " ");
+        if (f.short) |s| try out.print(a, "\\fB\\-{c}\\fR", .{s}) else try out.print(a, "\\fB\\-\\-{s}\\fR", .{try roff(a, f.name)});
+        if (f.takesNext()) try out.print(a, " {s}{s}\\fR", .{ it, try roff(a, cliparse.placeholder(f.*, &buf)) });
+        if (u.optional) try out.appendSlice(a, "]");
     }
-    if (cmd.subcommands.len > 0 or (cmd == root and cliparse.builtins(root).len > 0)) try out.appendSlice(a, " \\fIcommand\\fR [\\fIargs\\fR]");
+    if (cmd.subcommands.len > 0 or (cmd == root and cliparse.builtins(root).len > 0)) try out.print(a, " {s}command\\fR [{s}args\\fR]", .{ it, it });
     for (cmd.positionals) |p| {
         const dots = if (p.variadic) "..." else "";
-        if (p.required) try out.print(a, " \\fI{s}\\fR{s}", .{ try roff(a, p.name), dots }) else try out.print(a, " [\\fI{s}\\fR{s}]", .{ try roff(a, p.name), dots });
+        if (p.required) try out.print(a, " {s}{s}\\fR{s}", .{ it, try roff(a, p.name), dots }) else try out.print(a, " [{s}{s}\\fR{s}]", .{ it, try roff(a, p.name), dots });
     }
     return std.mem.trimStart(u8, out.items, " ");
 }
 
-// a command's heading is its first usage, the others right below it
+// a command's heading is its first usage, the others right below it; mandoc bolds a heading
+// whole, so every line's names are bold italic to match
 fn heading(a: Allocator, out: *std.ArrayList(u8), path: []const u8, cmd: *const Command, root: *const Command) !void {
     for (usages(cmd), 0..) |shown, n| {
-        const rest = try args(a, cmd, root, shown);
+        const rest = try args(a, cmd, root, shown, "\\f(BI");
         const sep = if (rest.len > 0) " " else "";
         if (n == 0) {
             try out.print(a, ".SS \"{s}{s}{s}\"\n", .{ try roff(a, path), sep, rest });
@@ -142,8 +148,8 @@ test "a page for the whole tree" {
         .manpage = true,
         .subcommands = &.{
             .{ .name = "go", .summary = "go-ing", .flags = &.{
-                .{ .name = "color", .short = 'c', .summary = "when to colour", .value = .{ .choice = &.{ "auto", "never" } } },
-            }, .usages = &.{ &.{}, &.{"color"} }, .positionals = &.{.{ .name = "path" }}, .handler = noop },
+                .{ .name = "color", .short = 'c', .summary = "when to colour", .description = "when to colour, in full", .default = "auto", .value = .{ .choice = &.{ "auto", "never" } } },
+            }, .usages = &.{ &.{}, &.{"color"}, &.{"[color]"} }, .positionals = &.{.{ .name = "path" }}, .handler = noop },
             .{ .name = "config", .subcommands = &.{.{ .name = "get", .summary = "one key", .handler = noop }} },
         },
     };
@@ -152,9 +158,11 @@ test "a page for the whole tree" {
     for ([_][]const u8{
         ".TH APP 1 \"\" \"app 1.0\"",
         "app \\- does things",
-        ".SS \"app go \\fR[\\fIflags\\fR] \\fIpath\\fR\"",
+        ".SS \"app go \\fR[\\f(BIflags\\fR] \\f(BIpath\\fR\"",
         "\\fB\\-c\\fR, \\fB\\-\\-color\\fR \\fIauto|never\\fR",
-        ".br\n.ti -2\n\\fBapp go\\fR \\fR[\\fIflags\\fR] \\fB\\-c\\fR \\fIauto|never\\fR \\fIpath\\fR",
+        ".br\n.ti -2\n\\fBapp go\\fR \\fR[\\f(BIflags\\fR] \\fB\\-c\\fR \\f(BIauto|never\\fR \\f(BIpath\\fR",
+        "\\fBapp go\\fR \\fR[\\f(BIflags\\fR] [\\fB\\-c\\fR \\f(BIauto|never\\fR] \\f(BIpath\\fR",
+        "\\fIauto|never\\fR\nwhen to colour, in full (default: \\fBauto\\fR)\n",
         ".SS \"app config get\"",
         ".SS \"app manpage\"",
     }) |needle| {
